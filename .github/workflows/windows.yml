@@ -1,6 +1,11 @@
 name: Publish Windows release
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a new Windows release
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -42,6 +47,7 @@ jobs:
           }
           Get-Content dist/windows/smoke-ok.txt
       - name: Publish Windows package
+        if: inputs.publish
         shell: pwsh
         run: |
           $meta = Get-Content windows/release.json | ConvertFrom-Json

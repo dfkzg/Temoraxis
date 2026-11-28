@@ -1249,6 +1249,7 @@ html[data-theme="space"] .settings-stars { display:block; }
         <section class="settings-card" data-settings-group="appearance"><h2>Внешний вид и время</h2>
           <p class="settings-help">Тема оформления</p>
           <div id="settingsTheme" class="theme-options" data-theme-options role="group" aria-label="Тема оформления"></div>
+          <div id="settingsDesktopWidget" hidden><label class="settings-field">Виджет на рабочем столе<input type="checkbox" id="settingsDesktopWidgetEnabled"></label><p class="settings-help" id="settingsDesktopWidgetStatus" role="status">Показывает задачи на рабочем столе. Приложение должно быть запущено.</p></div>
           <label class="settings-field">Формат времени<select id="settingsTimeFormat"><option value="24">24 часа</option><option value="12">12 часов</option></select></label>
           <label class="settings-field">Порог подсветки часа, мин<input type="number" id="settingsThreshold" min="5" max="60" step="5"></label>
           <p class="settings-help">Час подсвечивается, когда занято не меньше указанного числа минут.</p>
@@ -3291,6 +3292,12 @@ function initSettingsTabs() {
   renderSettingsTabs();
 }
 function initSettings() {
+  if(window.PlannerDesktop){
+   const box=document.getElementById('settingsDesktopWidget'),toggle=document.getElementById('settingsDesktopWidgetEnabled'),status=document.getElementById('settingsDesktopWidgetStatus');box.hidden=false;
+   window.addEventListener('planner-desktop-state',event=>{toggle.checked=!!event.detail.enabled;toggle.disabled=false;status.textContent=event.detail.error||(event.detail.enabled?'Виджет включён. Перемещайте его за заголовок; размер меняется за нижний правый угол.':'Показывает задачи на рабочем столе. Приложение должно быть запущено.');});
+   toggle.onchange=()=>{toggle.disabled=true;window.PlannerDesktop.setWidgetEnabled(toggle.checked);};window.PlannerDesktop.requestState();
+  }
+
   if(!document.querySelector('.settings-stars')){const stars=document.createElement('div');stars.className='settings-stars';stars.setAttribute('aria-hidden','true');document.body.prepend(stars);}
   const bind=(id,event,handler)=>document.getElementById(id).addEventListener(event,handler);
   bind('settingsTimeFormat','change',e=>{savePlannerSettings({timeFormat:e.target.value});renderClock();renderCalendar();renderTasks();settingsMessage('Формат времени сохранён.');});
