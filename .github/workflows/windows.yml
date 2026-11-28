@@ -46,6 +46,22 @@ jobs:
             throw 'Windows smoke test failed'
           }
           Get-Content dist/windows/smoke-ok.txt
+      - name: Prepare experimental test download
+        if: ${{ !inputs.publish }}
+        shell: pwsh
+        run: |
+          Copy-Item windows/TEST-WIDGET.txt dist/windows/TEST-WIDGET.txt
+      - name: Upload experimental Windows executable
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: temoraxis-windows-widget-test
+          retention-days: 7
+          compression-level: 0
+          path: |
+            dist/windows/Temoraxis.exe
+            dist/windows/TEST-WIDGET.txt
+            dist/windows/smoke-ok.txt
       - name: Publish Windows package
         if: inputs.publish
         shell: pwsh
