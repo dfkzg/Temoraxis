@@ -2,6 +2,7 @@
 'use strict';
 const AUTH='planner_sync_connection_v1', BASE='planner_sync_baseline_v1', RECOVERY='planner_sync_recovery_v1', OWNER='planner_sync_owner_v1';
 const KEYS={tasks:'planner_tasks_v1',clock:'planner_clock_v1',dates:'planner_special_dates_v1',settings:'planner_settings_v1',start:'vivaldi_startpage_v3'};
+let passwordRecovery=null,recoveryPending=false,recoveryRequestedAt=0;
 let autoTimer=null, observedDocument=null, autoPaused=false;
 let busy=false, remoteConflict=null, previousFocus=null, previousOverflow='', nativeTimer=null, selectedBackend=null;
 const read=(key,fallback)=>{try{const value=JSON.parse(localStorage.getItem(key));return value===null?fallback:value;}catch(_){return fallback;}};
@@ -42,13 +43,14 @@ async function api(path,options={}){
  try{const response=await fetch(url+path,{method:options.method||'GET',headers:{'Content-Type':'application/json',...(auth.token&&!options.anonymous?{'Authorization':'Bearer '+auth.token}:{})},body:options.body?JSON.stringify(options.body):undefined,signal:controller.signal,cache:'no-store'});let result;try{result=await response.json();}catch(_){throw Error('По этому адресу нет сервера планёра.');}if(!response.ok){const error=Error(result.error||'Ошибка сервера');error.status=response.status;throw error;}return result;}catch(error){if(error.name==='AbortError')throw Error('Сервер не ответил за 15 секунд.');throw error;}finally{clearTimeout(timer);}
 }
 function renderConnection(){
- const auth=read(AUTH,{}),connected=!!auth.token,backend=currentBackend(),cloud=backend==='supabase';
- document.getElementById('psync-kind').value=backend;document.getElementById('psync-kind').disabled=connected;
+ const auth=read(AUTH,{}),connected=!!auth.token,backend=currentBackend(),cloud=backend==='supabase',recovering=recoveryPending||!!passwordRecovery;
+ document.getElementById('psync-kind').value=backend;document.getElementById('psync-kind').disabled=connected||recovering;
  document.getElementById('psync-url-label').hidden=cloud;
  document.getElementById('psync-login-label').textContent=cloud?'Email':'Логин';
  document.getElementById('psync-login').type=cloud?'email':'text';
  document.getElementById('psync-user').textContent=connected?'Аккаунт: '+auth.username:'';
- document.getElementById('psync-auth').hidden=connected;document.getElementById('psync-connected').hidden=!connected;
+ document.getElementById('psync-auth').hidden=connected||recovering;document.getElementById('psync-connected').hidden=!connected||recovering;
+ document.getElementById('psync-forgot').hidden=!cloud;document.getElementById('psync-password-reset').hidden=!recovering;document.getElementById('psync-reset-submit').disabled=!passwordRecovery;
  document.getElementById('psync-url').value=auth.url||localServerURL();document.getElementById('psync-url').disabled=connected;
  document.getElementById('psync-user').textContent=connected?'Аккаунт: '+auth.username:'';
  document.getElementById('psync-recover').hidden=!read(RECOVERY,null);
@@ -89,6 +91,7 @@ async function applyDocument(doc){
 async function storeBaseline(revision,doc){const auth=read(AUTH,{}),id=connectionId(auth),value=await hash(doc);assertConnection(id);write(BASE,{url:auth.url,username:auth.username,revision,hash:value});write(OWNER,{url:auth.url,username:auth.username});if(auth.accountChanged)write(AUTH,{...read(AUTH,{}),accountChanged:false});}
 function showConflict(remote){remoteConflict=remote;document.getElementById('psync-pull').hidden=!remote.document;document.getElementById('psync-empty').hidden=!!remote.document;document.getElementById('psync-conflict').hidden=false;setStatus('На устройстве и сервере разные изменения. Выберите версию; автоматической перезаписи не будет.');}
 async function sync(force){
+ if(recoveryPending||passwordRecovery)return;
  if(busy)return;const auth=read(AUTH,{}),expectedConnection=connectionId(auth);if(!auth.token){setStatus('Сначала войдите в аккаунт.');return;}busy=true;setStatus('Проверяю изменения…');
  try{
   const remote=await api('/api/sync',{expectedConnection});if(remote.document)validateDocument(remote.document);
@@ -115,7 +118,7 @@ function rememberDocument(){observedDocument=canonical(documentSnapshot());}
 function queueAutoSync(delay=900){clearTimeout(autoTimer);autoTimer=setTimeout(runAutoSync,delay);}
 function runAutoSync(){
  clearTimeout(autoTimer);autoTimer=null;
- if(autoPaused||!read(AUTH,{}).token||remoteConflict||document.hidden||!navigator.onLine)return;
+ if(recoveryPending||passwordRecovery||autoPaused||!read(AUTH,{}).token||remoteConflict||document.hidden||!navigator.onLine)return;
  if(busy||editingLocalData()){queueAutoSync(1000);return;}
  sync();
 }
@@ -133,14 +136,47 @@ function importNativeCompletions(list){
 }
 function open(){previousFocus=document.activeElement;previousOverflow=document.body.style.overflow;document.body.style.overflow='hidden';renderConnection();const backdrop=document.getElementById('psync-backdrop');backdrop.hidden=false;document.getElementById('psync-title').focus();}
 function closeIfOpen(){const backdrop=document.getElementById('psync-backdrop');if(!backdrop||backdrop.hidden)return false;backdrop.hidden=true;document.body.style.overflow=previousOverflow;previousFocus?.focus?.({preventScroll:true});return true;}
+async function sendPasswordRecovery(){
+ if(busy)return;if(Date.now()-recoveryRequestedAt<60000){setStatus('Подождите минуту перед повторным запросом письма.');return;}
+ busy=true;document.getElementById('psync-forgot').disabled=true;
+ try{await window.TemoraxisSupabase.requestPasswordRecovery(document.getElementById('psync-login').value);recoveryRequestedAt=Date.now();setStatus('Если аккаунт с этим email существует, на почту придёт ссылка восстановления. Проверьте также «Спам». Откройте ссылку и задайте новый пароль.');}
+ catch(error){setStatus(error.message==='Failed to fetch'?'Не удалось связаться с облаком. Проверьте интернет и повторите запрос.':error.message);}
+ finally{busy=false;document.getElementById('psync-forgot').disabled=false;}
+}
+async function beginPasswordRecovery(accessToken,tokenHash){
+ recoveryPending=true;autoPaused=true;selectedBackend='supabase';open();renderConnection();setStatus('Проверяю ссылку восстановления…');
+ try{passwordRecovery=await window.TemoraxisSupabase.recoverySession(accessToken,tokenHash);recoveryPending=false;document.getElementById('psync-reset-account').textContent='Аккаунт: '+passwordRecovery.email;renderConnection();setStatus('Введите новый пароль дважды. Не обновляйте страницу до сохранения. Задачи и аккаунт сохранятся.');document.getElementById('psync-new-password').focus();}
+ catch(error){recoveryPending=false;passwordRecovery=null;renderConnection();setStatus(error.status===401||error.status===403?'Ссылка восстановления истекла или уже использована. Запросите новое письмо через «Забыли пароль?».':error.message);}
+}
+async function saveRecoveredPassword(event){
+ event.preventDefault();if(busy||!passwordRecovery)return;
+ const input=document.getElementById('psync-new-password'),confirmation=document.getElementById('psync-confirm-password');
+ if(input.value!==confirmation.value){setStatus('Пароли не совпадают. Введите одинаковый новый пароль в обоих полях.');return;}
+ busy=true;document.getElementById('psync-reset-submit').disabled=true;
+ try{
+  const recovery=passwordRecovery;await window.TemoraxisSupabase.resetRecoveredPassword(recovery,input.value);
+  const auth=read(AUTH,{});if(auth.backend==='supabase'&&auth.userId===recovery.userId){localStorage.removeItem(AUTH);localStorage.removeItem(BASE);}
+  passwordRecovery=null;recoveryPending=false;selectedBackend='supabase';document.getElementById('psync-login').value=recovery.email;renderConnection();setStatus('Пароль изменён. Войдите с email и новым паролем. На телефоне при необходимости тоже войдите заново. Данные не удалены.');
+ }catch(error){setStatus(error.status===401||error.status===403?'Ссылка больше не действительна. Отмените восстановление и запросите новое письмо.':error.message);}
+ finally{input.value='';confirmation.value='';busy=false;document.getElementById('psync-reset-submit').disabled=!passwordRecovery;}
+}
 function initialize(){
- const callback=new URLSearchParams(location.hash.slice(1));const emailCallback=callback.has('access_token')||callback.has('refresh_token')||callback.has('error_description');if(emailCallback)history.replaceState(null,'',location.pathname+location.search);
+ const callback=new URLSearchParams(location.hash.slice(1)),query=new URLSearchParams(location.search);
+ const recoveryLink=(callback.get('type')==='recovery'&&callback.has('access_token'))||(query.get('type')==='recovery'&&query.has('token_hash'));
+ const accessToken=recoveryLink?callback.get('access_token'):null,tokenHash=recoveryLink?query.get('token_hash'):null;
+ const emailCallback=callback.has('access_token')||callback.has('refresh_token')||callback.has('error_description')||query.has('token_hash');
+ if(emailCallback){query.delete('token_hash');query.delete('type');history.replaceState(null,'',location.pathname+(query.size?'?'+query.toString():''));}
+ recoveryPending=recoveryLink;
+
  const style=document.createElement('style');style.textContent=/*SYNC_CSS*/'';document.head.appendChild(style);
- const holder=document.createElement('div');holder.innerHTML=`<div class="psync-backdrop" id="psync-backdrop" hidden><section class="psync" role="dialog" aria-modal="true" aria-labelledby="psync-title"><div class="psync-header"><h2 id="psync-title" tabindex="-1">Синхронизация</h2><button id="psync-close" aria-label="Закрыть синхронизацию">✕</button></div><p class="psync-note">Создайте аккаунт Temoraxis и войдите в него на телефоне и ПК. Без интернета изменения сохраняются на устройстве.</p><p id="psync-status" role="status" aria-live="polite">Сервер пока не подключён.</p><p class="psync-note" id="psync-file-note">Для синхронизации на ПК откройте сайт размещённого сервера. Локальные HTML-файлы продолжают работать отдельно; данные можно перенести через JSON.</p><label>Подключение<select id="psync-kind"><option value="supabase">Облако Temoraxis</option><option value="server">Свой сервер</option></select></label><label id="psync-url-label">Адрес сервера<input id="psync-url" type="url" inputmode="url" placeholder="https://planner.example.ru" autocomplete="url"></label><div id="psync-auth"><label><span id="psync-login-label">Логин</span><input id="psync-login" autocomplete="username" minlength="3" maxlength="100"></label><label>Пароль — минимум 10 символов<input id="psync-password" type="password" autocomplete="current-password" minlength="10" maxlength="256"></label><label>Код приглашения — для первого входа<input id="psync-invite" autocomplete="off"></label><div class="psync-actions"><button class="psync-primary" id="psync-login-btn">Войти</button><button id="psync-register">Создать аккаунт</button></div></div><div id="psync-connected" hidden><p id="psync-user"></p><div class="psync-actions"><button class="psync-primary" id="psync-now">Синхронизировать</button><button id="psync-logout">Выйти</button></div><p class="psync-note">Изменения отправляются автоматически после сохранения. Данные с другого устройства проверяются каждые 15 секунд, пока приложение открыто и есть интернет. Локальные данные остаются на устройстве после выхода.</p></div><div id="psync-conflict" class="psync-warning" hidden><h3>Разные изменения на устройствах</h3><p>Выберите, какую версию сохранить. Загрузка с сервера заменит локальные данные; перед этим сохранится локальная копия для восстановления.</p><div class="psync-actions"><button id="psync-pull">Загрузить с сервера</button><button id="psync-empty" hidden>Начать с пустой копии</button><button id="psync-push">Отправить данные устройства</button></div></div><button id="psync-recover" hidden>Вернуть локальную копию до последней загрузки</button><p class="psync-note">Звуковые файлы и разрешения уведомлений настраиваются на каждом устройстве отдельно.</p></section></div>`;
+ const holder=document.createElement('div');holder.innerHTML=`<div class="psync-backdrop" id="psync-backdrop" hidden><section class="psync" role="dialog" aria-modal="true" aria-labelledby="psync-title"><div class="psync-header"><h2 id="psync-title" tabindex="-1">Синхронизация</h2><button id="psync-close" aria-label="Закрыть синхронизацию">✕</button></div><p class="psync-note">Создайте аккаунт Temoraxis и войдите в него на телефоне и ПК. Без интернета изменения сохраняются на устройстве.</p><p id="psync-status" role="status" aria-live="polite">Сервер пока не подключён.</p><p class="psync-note" id="psync-file-note">Для синхронизации на ПК откройте сайт размещённого сервера. Локальные HTML-файлы продолжают работать отдельно; данные можно перенести через JSON.</p><label>Подключение<select id="psync-kind"><option value="supabase">Облако Temoraxis</option><option value="server">Свой сервер</option></select></label><label id="psync-url-label">Адрес сервера<input id="psync-url" type="url" inputmode="url" placeholder="https://planner.example.ru" autocomplete="url"></label><div id="psync-auth"><label><span id="psync-login-label">Логин</span><input id="psync-login" autocomplete="username" minlength="3" maxlength="100"></label><label>Пароль — минимум 10 символов<input id="psync-password" type="password" autocomplete="current-password" minlength="10" maxlength="256"></label><label>Код приглашения — для первого входа<input id="psync-invite" autocomplete="off"></label><div class="psync-actions"><button class="psync-primary" id="psync-login-btn">Войти</button><button id="psync-register">Создать аккаунт</button><button type="button" id="psync-forgot">Забыли пароль?</button></div></div><form id="psync-password-reset" hidden><p id="psync-reset-account" class="psync-note"></p><label>Новый пароль — минимум 10 символов<input id="psync-new-password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label><label>Повторите новый пароль<input id="psync-confirm-password" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></label><div class="psync-actions"><button class="psync-primary" id="psync-reset-submit" type="submit">Сохранить новый пароль</button><button id="psync-reset-cancel" type="button">Отменить восстановление</button></div></form><div id="psync-connected" hidden><p id="psync-user"></p><div class="psync-actions"><button class="psync-primary" id="psync-now">Синхронизировать</button><button id="psync-logout">Выйти</button></div><p class="psync-note">Изменения отправляются автоматически после сохранения. Данные с другого устройства проверяются каждые 15 секунд, пока приложение открыто и есть интернет. Локальные данные остаются на устройстве после выхода.</p></div><div id="psync-conflict" class="psync-warning" hidden><h3>Разные изменения на устройствах</h3><p>Выберите, какую версию сохранить. Загрузка с сервера заменит локальные данные; перед этим сохранится локальная копия для восстановления.</p><div class="psync-actions"><button id="psync-pull">Загрузить с сервера</button><button id="psync-empty" hidden>Начать с пустой копии</button><button id="psync-push">Отправить данные устройства</button></div></div><button id="psync-recover" hidden>Вернуть локальную копию до последней загрузки</button><p class="psync-note">Звуковые файлы и разрешения уведомлений настраиваются на каждом устройстве отдельно.</p></section></div>`;
  document.body.appendChild(holder.firstElementChild);
  document.getElementById('psync-kind').onchange=event=>{selectedBackend=event.target.value;renderConnection();};
  document.getElementById('psync-close').onclick=closeIfOpen;
  document.getElementById('psync-backdrop').addEventListener('click',event=>{if(event.target.id==='psync-backdrop')closeIfOpen();});
+ document.getElementById('psync-forgot').onclick=sendPasswordRecovery;
+ document.getElementById('psync-password-reset').onsubmit=saveRecoveredPassword;
+ document.getElementById('psync-reset-cancel').onclick=()=>{if(busy)return;passwordRecovery=null;recoveryPending=false;document.getElementById('psync-new-password').value='';document.getElementById('psync-confirm-password').value='';renderConnection();setStatus('Восстановление отменено. Для новой попытки запросите письмо через «Забыли пароль?».');};
  document.getElementById('psync-login-btn').onclick=()=>authenticate(false);document.getElementById('psync-register').onclick=()=>authenticate(true);
  document.getElementById('psync-now').onclick=()=>{autoPaused=false;sync();};document.getElementById('psync-pull').onclick=()=>sync('pull');document.getElementById('psync-push').onclick=()=>sync('push');
  document.getElementById('psync-empty').onclick=async()=>{if(busy)return;try{await applyDocument({tasks:[],clock:{overrides:{},sources:{},custom:[],threshold:15},specialDates:[],tags:[],startPage:null});await sync();}catch(error){setStatus(error.message);}};
@@ -164,7 +200,7 @@ function initialize(){
   window.addEventListener('planner-native-resume',event=>importNativeCompletions(event.detail));importNativeCompletions();scheduleNative();
  }
  renderConnection();
- if(emailCallback){open();setStatus('Ссылка подтверждения открыта. Войдите в аккаунт с email, паролем и кодом приглашения.');}
+ if(recoveryLink){beginPasswordRecovery(accessToken,tokenHash);}else if(emailCallback){open();setStatus(callback.has('error_description')?'Ссылка из письма истекла или недействительна. Для восстановления запросите новое письмо через «Забыли пароль?».':'Ссылка подтверждения открыта. Войдите в аккаунт с email, паролем и кодом приглашения.');}
  if(read(AUTH,{}).token)sync();
  rememberDocument();
  setInterval(observeLocalChanges,500);

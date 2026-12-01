@@ -70,6 +70,24 @@ async function api(path,options,auth,save){
  }
  try{return await perform();}catch(e){if(e.status!==401)throw e;auth=await refresh(auth,save);return perform();}
 }
+async function requestPasswordRecovery(email){
+ email=email.trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw error('Укажите email своего аккаунта.',400);
+ await request('/auth/v1/recover?redirect_to='+encodeURIComponent(config().appURL),{method:'POST',body:{email}});
+}
+async function recoverySession(accessToken,tokenHash){
+ let token=accessToken;
+ if(tokenHash){const result=await request('/auth/v1/verify',{method:'POST',body:{type:'recovery',token_hash:tokenHash}});token=result?.access_token;}
+ if(typeof token!=='string'||!token||token.length>16000)throw error('Ссылка восстановления неполная. Запросите новое письмо.',400);
+ const user=await request('/auth/v1/user',{token});
+ if(!user?.id||!user?.email)throw error('Не удалось проверить ссылку восстановления.',401);
+ return {token,userId:user.id,email:user.email};
+}
+async function resetRecoveredPassword(recovery,password){
+ if(typeof password!=='string'||password.length<10||password.length>256)throw error('Новый пароль должен содержать от 10 до 256 символов.',400);
+ const user=await request('/auth/v1/user',{method:'PUT',token:recovery.token,body:{password}});
+ if(user?.id!==recovery.userId)throw error('Не удалось подтвердить смену пароля. Попробуйте войти или запросите новое письмо.',502);
+ return user;
+}
 async function logout(auth){if(auth.url!==config().url)return;return request('/auth/v1/logout?scope=local',{method:'POST',token:auth.token});}
-window.TemoraxisSupabase={authenticate,api,logout};
+window.TemoraxisSupabase={authenticate,api,logout,requestPasswordRecovery,recoverySession,resetRecoveredPassword};
 })();
